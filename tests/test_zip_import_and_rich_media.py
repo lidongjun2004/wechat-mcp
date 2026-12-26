@@ -366,8 +366,31 @@ class _FakeLibOpus:
 
 def test_opus_raw_v1_detection_and_mocked_decode(tmp_path: Path):
     assert opus_audio.is_opus_raw_v1(b"OPUS_RAW_V1\x02\x00\xaa\xbb") is True
+    assert opus_audio.is_opus_raw_v1(b"#!OPUS_RAW_V1\x02\x01\x00\x02\x00\xb8\x01") is True
     assert opus_audio.is_opus_raw_v1(b"\x02#!SILK_V3") is False
     assert opus_audio.is_opus_raw_v1(b"") is False
+
+    # WeChat 4.x #!OPUS_RAW_V1 with 3-byte sub-header (0x02 0x01 0x00) + <H frames
+    hashbang_stream = (
+        b"#!OPUS_RAW_V1\x02\x01\x00"
+        + struct.pack("<H", 3)
+        + b"\xb8\x01\x02"
+        + struct.pack("<H", 2)
+        + b"\xb8\x03"
+    )
+    hb_frames = opus_audio.parse_opus_raw_v1_frames(hashbang_stream)
+    assert hb_frames == [b"\xb8\x01\x02", b"\xb8\x03"]
+    hb_fake = _FakeLibOpus(samples_per_frame=320)
+    hb_wav = tmp_path / "voice_hashbang.wav"
+    hb_res = opus_audio.decode_opus_raw_to_wav(hashbang_stream, hb_wav, sample_rate=16000, libopus=hb_fake)
+    assert hb_res["status"] == "ok"
+    assert hb_res["packet_count"] == 2
+    assert hb_res["duration_ms"] == 40
+    assert hb_fake.destroyed
+
+    # Hashbang without sub-header is also accepted
+    hb_nosub = b"#!OPUS_RAW_V1" + struct.pack("<H", 3) + b"\xf8\xff\xfe"
+    assert opus_audio.parse_opus_raw_v1_frames(hb_nosub) == [b"\xf8\xff\xfe"]
 
     for width in (2, 4):
         stream = _build_opus_raw([b"\xf8\xff\xfe", b"\xf8\x01\x02"], width=width)

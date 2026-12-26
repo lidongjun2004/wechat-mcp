@@ -717,7 +717,7 @@ class MediaManager:
                         """
                         SELECT v.chat_name_id AS chat_id, v.svr_id, v.local_id, v.create_time, v.data_index,
                                length(v.voice_data) AS vlen,
-                               substr(v.voice_data, 1, 11) AS vhead
+                               substr(v.voice_data, 1, 16) AS vhead
                         FROM VoiceInfo v
                         JOIN Name2Id n ON n.rowid = v.chat_name_id
                         WHERE n.user_name = ?

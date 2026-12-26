@@ -28,6 +28,11 @@ import wave
 from wechat_mcp.private_files import private_output
 
 OPUS_RAW_V1_MAGIC = b"OPUS_RAW_V1"
+OPUS_RAW_V1_HASHBANG_MAGIC = b"#!OPUS_RAW_V1"
+_OPUS_RAW_V1_MAGICS: Tuple[bytes, ...] = (
+    OPUS_RAW_V1_HASHBANG_MAGIC,
+    OPUS_RAW_V1_MAGIC,
+)
 MAX_AUDIO_BYTES = 10 * 1024 * 1024  # 10 MiB hard cap on input payload
 MAX_DURATION_SECONDS = 600  # 10 minute hard cap on decoded audio
 MAX_PACKET_COUNT = 30000  # 30,000 packets (~10 min at 20 ms/frame)
@@ -49,12 +54,19 @@ class OpusUnavailableError(OpusDecodeError):
     """Raised when the system libopus library is missing or cannot be loaded."""
 
 
+def _match_opus_magic(buf: bytes) -> Optional[bytes]:
+    for magic in _OPUS_RAW_V1_MAGICS:
+        if len(buf) >= len(magic) and buf.startswith(magic):
+            return magic
+    return None
+
+
 def is_opus_raw_v1(data: bytes) -> bool:
     """Detect WeChat 4.x OPUS_RAW_V1 header / frame stream safely."""
     if not isinstance(data, (bytes, bytearray, memoryview)):
         return False
     buf = bytes(data)
-    return len(buf) >= len(OPUS_RAW_V1_MAGIC) and buf.startswith(OPUS_RAW_V1_MAGIC)
+    return _match_opus_magic(buf) is not None
 
 
 def find_libopus() -> Optional[str]:
@@ -101,18 +113,26 @@ def parse_opus_raw_v1_frames(data: bytes) -> List[bytes]:
         raise OpusDecodeError(
             f"OPUS_RAW_V1 payload exceeds maximum allowed size ({len(payload)} > {MAX_AUDIO_BYTES})"
         )
-    if not payload.startswith(OPUS_RAW_V1_MAGIC):
+    magic = _match_opus_magic(payload)
+    if magic is None:
         raise OpusDecodeError("Missing OPUS_RAW_V1 magic header")
 
-    base_offset = len(OPUS_RAW_V1_MAGIC)
+    base_offset = len(magic)
     if len(payload) <= base_offset:
         raise OpusDecodeError("Truncated OPUS_RAW_V1 stream with no audio frames")
 
-    offsets = [base_offset]
-    if payload[base_offset : base_offset + 1] == b"\x00":
-        offsets.append(base_offset + 1)
+    # WeChat 4.x #!OPUS_RAW_V1 blobs carry a 3-byte sub-header (e.g. 0x02 0x01 0x00)
+    # before 2-byte little-endian length-prefixed Opus packets. Keep bare OPUS_RAW_V1
+    # offsets intact for backwards compatibility.
+    if magic == OPUS_RAW_V1_HASHBANG_MAGIC:
+        offsets = [base_offset + 3, base_offset, base_offset + 1, base_offset + 2, base_offset + 4]
+        layouts = (("<H", 2), ("<I", 4), (">H", 2), (">I", 4))
+    else:
+        offsets = [base_offset]
+        if payload[base_offset : base_offset + 1] == b"\x00":
+            offsets.append(base_offset + 1)
+        layouts = (("<I", 4), ("<H", 2), (">I", 4), (">H", 2))
 
-    layouts = (("<I", 4), ("<H", 2), (">I", 4), (">H", 2))
     saw_packet_cap = False
     for offset in offsets:
         if offset >= len(payload):

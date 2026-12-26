@@ -306,9 +306,20 @@ def test_opus_audio_wiring_and_db_exports(
         mdb.execute(
             "CREATE TABLE VoiceInfo(chat_name_id INT, create_time INT, local_id INT, svr_id INT, voice_data BLOB, data_index TEXT DEFAULT '0');"
         )
+        hashbang_opus_stream = (
+            b"#!OPUS_RAW_V1\x02\x01\x00"
+            + struct.pack("<H", 3)
+            + b"\xb8\xff\xfe"
+            + struct.pack("<H", 3)
+            + b"\xb8\x01\x02"
+        )
         mdb.execute(
             "INSERT INTO VoiceInfo VALUES (1, 1700000100, 5, 5005, ?, '0');",
             (opus_stream,),
+        )
+        mdb.execute(
+            "INSERT INTO VoiceInfo VALUES (1, 1700000105, 6, 5006, ?, '0');",
+            (hashbang_opus_stream,),
         )
         mdb.commit()
 
@@ -331,6 +342,10 @@ def test_opus_audio_wiring_and_db_exports(
             f'INSERT INTO "{tname}" VALUES(5, 5005, 34, 5, 1, 1700000100, 2, "", ?, NULL, 0, 0);',
             ('<msg><voicemsg voicelength="40" length="15" /></msg>',),
         )
+        db.execute(
+            f'INSERT INTO "{tname}" VALUES(6, 5006, 34, 6, 1, 1700000105, 2, "", ?, NULL, 0, 0);',
+            ('<msg><voicemsg voicelength="40" length="24" /></msg>',),
+        )
         db.commit()
 
     fake_lib = _FakeLibOpus(samples_per_frame=320)
@@ -351,6 +366,13 @@ def test_opus_audio_wiring_and_db_exports(
     )
     st = mgr.media_status(session, "5005")
     assert st["encrypted_container"] == "opus_raw_v1"
+
+    st_hb = mgr.media_status(session, "5006")
+    assert st_hb["encrypted_container"] == "opus_raw_v1"
+    derived_hb = mgr.derive_audio("default", session, "5006")
+    assert derived_hb["codec"] == "opus_raw_v1"
+    assert derived_hb["duration_ms"] == 40
+    assert Path(derived_hb["wav_path"]).is_file()
 
     derived = mgr.derive_audio("default", session, "5005")
     wav_out = Path(derived["wav_path"])

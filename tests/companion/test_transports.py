@@ -166,7 +166,7 @@ async def test_sse_profile_still_uses_real_sdk_settings(tmp_path):
     with running(tmp_path, "--transport", "sse", "--demo", "--demo-dir", tmp_path / "demo") as (url, _):
         async with sse_client(url + "/sse") as streams, ClientSession(*streams) as sdk:
             await sdk.initialize()
-            assert len((await sdk.list_tools()).tools) == 49
+            assert len((await sdk.list_tools()).tools) == 51
             assert (await call(sdk, "health"))["demo_mode"]
 
 

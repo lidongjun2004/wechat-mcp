@@ -416,7 +416,7 @@ def test_f3_06_connection_pool_reuse_and_concurrency(synthetic_wechat_environmen
 def test_f4_01_tool_surface_exact_48_count_and_names(mock_mcp_server: MCPServerTestAdapter):
     """F4-1: Server advertises exactly 48 tools (38 Core + 10 legacy aliases)."""
     tools = mock_mcp_server.list_tools()
-    assert len(tools) == 49
+    assert len(tools) == 51
     # Check key core tools
     assert "wechat_core_messages" in tools
     assert "wechat_core_stats" in tools

@@ -442,7 +442,13 @@ class WhisperCliTranscriber:
         language: str = "auto",
         timeout_seconds: int = 120,
     ) -> None:
-        self.binary = binary or shutil.which("whisper-cli") or ""
+        resolved_bin = binary or shutil.which("whisper-cli") or ""
+        if not resolved_bin:
+            for cand in ("/opt/homebrew/bin/whisper-cli", "/usr/local/bin/whisper-cli"):
+                if Path(cand).is_file():
+                    resolved_bin = cand
+                    break
+        self.binary = resolved_bin
         self.model_path = _discover_whisper_model(model_path)
         self.language = language or "auto"
         self.timeout_seconds = max(10, int(timeout_seconds))

@@ -490,8 +490,8 @@ def test_circuit_breaker_trips_and_mcp_queue_control_resets(
     assert health0["queue"]["awaiting_approval"] == 0
     assert not ledger_path.exists()
     tools = asyncio.run(server.list_tools())
-    assert len(tools) == 49
-    assert len(TOOL_REQUIRED) == 49
+    assert len(tools) == 51
+    assert len(TOOL_REQUIRED) == 51
 
     # 1st failure -> consecutive_failures=1, not paused
     monkeypatch.setattr(

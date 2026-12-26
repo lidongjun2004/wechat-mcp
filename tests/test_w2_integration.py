@@ -645,11 +645,11 @@ def test_mcp_zip_import_and_imported_search_privacy_and_doctor(
     reader = HistoryReader(dec_dir)
     server = create_mcp_server(config=cfg, reader=reader)
 
-    assert len(TOOL_REQUIRED) == 49
+    assert len(TOOL_REQUIRED) == 51
     assert TOOL_REQUIRED["wechat_core_import_zip"] == ["zip_path"]
     assert TOOL_REQUIRED["wechat_core_imported_search"] == ["query"]
-    assert len(asyncio.run(server.list_tools())) == 49
-    assert len(asyncio.run(create_mcp_server(config=cfg, reader=reader, core_only=True).list_tools())) == 39
+    assert len(asyncio.run(server.list_tools())) == 51
+    assert len(asyncio.run(create_mcp_server(config=cfg, reader=reader, core_only=True).list_tools())) == 41
 
     # Missing archive check must NOT create imported.sqlite
     missing_search = server.call_tool_sync("wechat_core_imported_search", {"query": "release"})

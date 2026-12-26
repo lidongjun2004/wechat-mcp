@@ -44,6 +44,7 @@ from wechat_mcp.db.dossier import DossierBuilder, format_dossier_markdown
 from wechat_mcp.db.embeddings import build_embedding_client
 from wechat_mcp.db.favorites import FavoritesReader
 from wechat_mcp.db.media import MediaManager, prepare_inline_image
+from wechat_mcp.db.local_extras import FriendRequestReader, SolitaireReader
 from wechat_mcp.db.moments import MomentsReader
 from wechat_mcp.db.multimodal_index import MultimodalIndex
 from wechat_mcp.db.open_loops import OpenLoopsTracker, format_open_loops_markdown
@@ -104,6 +105,8 @@ TOOL_REQUIRED: Dict[str, List[str]] = {
     "wechat_core_unread": [],
     "wechat_core_dossier": ["contact"],
     "wechat_core_favorites": [],
+    "wechat_core_solitaires": [],
+    "wechat_core_friend_requests": [],
     "wechat_core_timeline": [],
     "wechat_core_recalls": [],
     "wechat_core_recall_stats": [],
@@ -2574,6 +2577,142 @@ def create_mcp_server(
                 "offset": eff_offset,
                 "limit": eff_limit,
                 "has_more": has_more,
+            }
+        return safe(_impl)
+
+    _extras_dir = getattr(reader, "db_dir", None) or (config.decrypted_dir if config else None)
+    solitaire_reader = SolitaireReader(_extras_dir)
+    friend_request_reader = FriendRequestReader(_extras_dir)
+
+    @server.tool()
+    def wechat_core_solitaires(
+        chat: Optional[str] = None,
+        query: Optional[str] = None,
+        since: int = 0,
+        until: Optional[int] = None,
+        limit: int = 50,
+        offset: int = 0,
+        refresh: bool = False,
+    ) -> dict:
+        """Read group solitaire (群接龙) records from decrypted solitaire/solitaire.db (read-only)."""
+        def _impl() -> dict:
+            if refresh:
+                reader.refresh()
+            policy = _get_privacy_policy()
+            if policy.is_empty:
+                return solitaire_reader.list_solitaires(
+                    chat=chat,
+                    query=query,
+                    since=since,
+                    until=until,
+                    limit=limit,
+                    offset=offset,
+                )
+            eff_limit = max(1, min(int(limit), 200))
+            eff_offset = max(0, int(offset))
+            meta_index = _build_session_meta_index(policy)
+            if chat and is_target_excluded(policy, chat, meta_index, is_group=True):
+                return {
+                    "schema": "wechat.core.v1",
+                    "solitaires": [],
+                    "total": 0,
+                    "offset": eff_offset,
+                    "limit": eff_limit,
+                    "has_more": False,
+                    "excluded": True,
+                    "freshness": int(time.time()),
+                }
+
+            def _fetch_solitaires(lim: int, off: int) -> List[Dict[str, Any]]:
+                res = solitaire_reader.list_solitaires(
+                    chat=chat, query=query, since=since, until=until, limit=lim, offset=off
+                )
+                return list(res.get("solitaires", [])) if isinstance(res, Mapping) else []
+
+            paged = filter_paged_items(
+                _fetch_solitaires,
+                lambda item: not is_session_excluded(
+                    policy,
+                    str(item.get("chatroom") or ""),
+                    meta_index,
+                    extra_display=str(item.get("chat_name") or ""),
+                    is_group=True,
+                ),
+                limit=eff_limit,
+                offset=eff_offset,
+                max_batch=200,
+            )
+            return {
+                "schema": "wechat.core.v1",
+                "solitaires": paged.items,
+                "total": len(paged.items),
+                "offset": eff_offset,
+                "limit": eff_limit,
+                "has_more": paged.has_more,
+                "freshness": int(time.time()),
+            }
+        return safe(_impl)
+
+    @server.tool()
+    def wechat_core_friend_requests(
+        direction: str = "all",
+        query: Optional[str] = None,
+        since: int = 0,
+        until: Optional[int] = None,
+        limit: int = 50,
+        offset: int = 0,
+        refresh: bool = False,
+    ) -> dict:
+        """Read friend requests (好友申请) from decrypted general/general.db FMessageTable (read-only)."""
+        def _impl() -> dict:
+            if refresh:
+                reader.refresh()
+            policy = _get_privacy_policy()
+            if policy.is_empty:
+                return friend_request_reader.list_requests(
+                    direction=direction,
+                    query=query,
+                    since=since,
+                    until=until,
+                    limit=limit,
+                    offset=offset,
+                )
+            eff_limit = max(1, min(int(limit), 200))
+            eff_offset = max(0, int(offset))
+            meta_index = _build_session_meta_index(policy)
+
+            def _fetch_requests(lim: int, off: int) -> List[Dict[str, Any]]:
+                res = friend_request_reader.list_requests(
+                    direction=direction,
+                    query=query,
+                    since=since,
+                    until=until,
+                    limit=lim,
+                    offset=off,
+                )
+                return list(res.get("requests", [])) if isinstance(res, Mapping) else []
+
+            paged = filter_paged_items(
+                _fetch_requests,
+                lambda item: not is_session_excluded(
+                    policy,
+                    str(item.get("username") or ""),
+                    meta_index,
+                    extra_display=str(item.get("display_name") or ""),
+                    is_group=False,
+                ),
+                limit=eff_limit,
+                offset=eff_offset,
+                max_batch=200,
+            )
+            return {
+                "schema": "wechat.core.v1",
+                "requests": paged.items,
+                "total": len(paged.items),
+                "offset": eff_offset,
+                "limit": eff_limit,
+                "has_more": paged.has_more,
+                "freshness": int(time.time()),
             }
         return safe(_impl)
 

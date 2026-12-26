@@ -230,7 +230,7 @@ def test_format_message_variants_and_security():
         "<msg><appmsg><type>2000</type><wcpayinfo><pay_memo>Lunch</pay_memo></wcpayinfo></appmsg></msg>",
         49,
     )
-    assert pay_fmt["text"] == "[转账/红包] Lunch"
+    assert pay_fmt["text"] == "[转账] Lunch"
 
     xxe_fmt = format_message_for_agent(
         '<!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><msg><appmsg><title>&xxe;</title><type>5</type></appmsg></msg>',

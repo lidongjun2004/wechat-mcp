@@ -162,6 +162,183 @@ def _clean_sysmsg(body: str, root: Optional[ET.Element]) -> str:
     return cleaned
 
 
+def _format_mmreader_template(
+    appmsg: ET.Element,
+    mmreader: ET.Element,
+    title: str,
+    des: str,
+    *,
+    max_chars: int,
+) -> Optional[Dict[str, Any]]:
+    """Parse WeChat Pay / service account mmreader template_header & template_detail cards."""
+    td = mmreader.find("template_detail")
+    th = mmreader.find("template_header")
+    if td is None and th is None:
+        return None
+
+    header: Dict[str, Any] = {}
+    if th is not None:
+        h_title = _findtext_any(th, "title")
+        h_display = _findtext_any(th, "display_name")
+        h_first = _findtext_any(th, "first_data")
+        h_desc = _findtext_any(th, "display_name_desc")
+        h_pub = _optional_int(th.findtext("pub_time"))
+        if h_title:
+            header["title"] = h_title
+        if h_display:
+            header["display_name"] = h_display
+        if h_first:
+            header["first_data"] = h_first
+        if h_desc:
+            header["display_name_desc"] = h_desc
+        if h_pub:
+            header["pub_time"] = h_pub
+
+    topline_dict: Optional[Dict[str, str]] = None
+    lines_list: list[Dict[str, str]] = []
+    fields: Dict[str, str] = {}
+    actions: list[Dict[str, str]] = []
+    text_content = ""
+
+    if td is not None:
+        text_content = _findtext_any(td, "text_content")
+        topline = td.find("line_content/topline")
+        if topline is not None:
+            tk = _findtext_any(topline, "key/word", "key")
+            tv = _findtext_any(topline, "value/word", "value")
+            if tk or tv:
+                topline_dict = {"key": tk, "value": tv}
+                if tk and tv:
+                    fields[tk] = tv
+
+        for line in td.findall("line_content/lines/line"):
+            lk = _findtext_any(line, "key/word", "key")
+            lv = _findtext_any(line, "value/word", "value")
+            if not lk and not lv:
+                continue
+            lines_list.append({"key": lk, "value": lv})
+            if lk and lv and lk not in fields:
+                fields[lk] = lv
+
+        for op in td.findall("opitems/opitem"):
+            word = _findtext_any(op, "word")
+            hint = _findtext_any(op, "hint_word")
+            op_url = _safe_http_url(_findtext_any(op, "url"))
+            weapp_user = _findtext_any(op, "weapp_username")
+            weapp_path = _findtext_any(op, "weapp_path")
+            if not (word or hint or op_url or weapp_user):
+                continue
+            act: Dict[str, str] = {}
+            if word:
+                act["word"] = word
+            if hint:
+                act["hint"] = hint
+            if op_url:
+                act["url"] = op_url
+            if weapp_user:
+                act["weapp_username"] = weapp_user
+            if weapp_path:
+                act["weapp_path"] = weapp_path.split("?", 1)[0]
+            actions.append(act)
+
+    card_title = header.get("title") or title or _findtext_any(mmreader, "category/item/title") or des
+    if not (card_title or header or topline_dict or lines_list or actions or text_content):
+        return None
+
+    template_fields: Dict[str, Any] = {}
+    if header:
+        template_fields["header"] = header
+    if topline_dict:
+        template_fields["topline"] = topline_dict
+    if lines_list:
+        template_fields["lines"] = lines_list
+    if fields:
+        template_fields["fields"] = fields
+    if actions:
+        template_fields["actions"] = actions
+    if text_content and not lines_list and not topline_dict:
+        template_fields["text_content"] = text_content
+
+    parts: list[str] = []
+    label = f"[模板消息] {card_title}" if card_title else "[模板消息]"
+    if header.get("display_name") and header["display_name"] not in label:
+        label = f"[模板消息:{header['display_name']}] {card_title}" if card_title else f"[模板消息:{header['display_name']}]"
+    parts.append(label)
+
+    if header.get("first_data"):
+        parts.append(" ".join(header["first_data"].split()))
+
+    if topline_dict:
+        tk, tv = topline_dict.get("key", ""), topline_dict.get("value", "")
+        if tk and tv:
+            parts.append(f"{tk}: {tv}")
+        elif tv or tk:
+            parts.append(tv or tk)
+
+    for ln in lines_list:
+        lk, lv = ln.get("key", ""), ln.get("value", "")
+        if lk and lv:
+            parts.append(f"{lk}: {lv}")
+        elif lv or lk:
+            parts.append(lv or lk)
+
+    if not topline_dict and not lines_list:
+        fallback_body = text_content or (des if des and des != card_title else "")
+        if fallback_body:
+            parts.append(" ".join(fallback_body.split()))
+
+    if actions:
+        act_words = [
+            f"{a['word']}({a['hint']})" if a.get("word") and a.get("hint") else (a.get("word") or a.get("hint") or "")
+            for a in actions
+        ]
+        act_words = [w for w in act_words if w]
+        if act_words:
+            parts.append("操作: " + ", ".join(act_words))
+
+    summary_text = " | ".join(parts)
+    # Keep full template fields intact unless exceeding a generous ceiling
+    effective_max = max(max_chars, 2400) if max_chars > 0 else 0
+    out: Dict[str, Any] = {
+        "text": _truncate_text(summary_text, effective_max) if effective_max > 0 else summary_text,
+        "kind": "template_card",
+        "is_compact_summary": True,
+        "template_fields": template_fields,
+    }
+    if card_title:
+        out["title"] = card_title
+    card_url = _safe_http_url(_findtext_any(appmsg, "url", "lowurl"))
+    if card_url:
+        out["url"] = card_url
+    return out
+
+
+def _extract_mmreader_articles(mmreader: ET.Element) -> list[Dict[str, Any]]:
+    """Extract all articles from mmreader/category/item with sanitized URLs."""
+    articles: list[Dict[str, Any]] = []
+    for item in mmreader.findall("category/item"):
+        art_title = _findtext_any(item, "title", "text_title")
+        art_url = _safe_http_url(_findtext_any(item, "url", "shorturl", "longurl"))
+        art_digest = _findtext_any(item, "digest", "summary")
+        art_author = _findtext_any(item, "author")
+        art_pub = _optional_int(item.findtext("pub_time"))
+        if not (art_title or art_url):
+            continue
+        entry: Dict[str, Any] = {}
+        if art_title:
+            entry["title"] = art_title
+        if art_url:
+            entry["url"] = art_url
+        if art_digest:
+            entry["digest"] = art_digest
+        if art_author:
+            entry["author"] = art_author
+        if art_pub:
+            entry["pub_time"] = art_pub
+        articles.append(entry)
+    return articles
+
+
 def _format_appmsg(
     body: str,
     root: Optional[ET.Element],
@@ -196,6 +373,56 @@ def _format_appmsg(
     title = _findtext_any(appmsg, "title")
     des = _findtext_any(appmsg, "des")
     refermsg = appmsg.find("refermsg")
+
+    # 0. Service account / WeChat Pay mmreader template cards & multi-article pushes
+    mmreader = appmsg.find("mmreader")
+    if mmreader is not None:
+        tpl = _format_mmreader_template(appmsg, mmreader, title, des, max_chars=max_chars)
+        if tpl is not None:
+            return tpl
+        articles = _extract_mmreader_articles(mmreader)
+        if len(articles) >= 2:
+            entries_text = []
+            for idx, art in enumerate(articles, start=1):
+                t = art.get("title") or art.get("url") or "文章"
+                u = art.get("url")
+                entries_text.append(f"{idx}. {t} ({u})" if u else f"{idx}. {t}")
+            full_text = f"[图文 x{len(articles)}] " + " | ".join(entries_text)
+            effective_max = max(max_chars, 2400) if max_chars > 0 else 0
+            out: Dict[str, Any] = {
+                "text": _truncate_text(full_text, effective_max) if effective_max > 0 else full_text,
+                "kind": "article_list",
+                "is_compact_summary": True,
+                "articles": articles,
+            }
+            first_title = articles[0].get("title") or title
+            first_url = articles[0].get("url")
+            if first_title:
+                out["title"] = first_title
+            if first_url:
+                out["url"] = first_url
+            return out
+        if len(articles) == 1 and app_type in (4, 5):
+            art = articles[0]
+            art_title = art.get("title") or title or des or art.get("url") or "链接"
+            art_url = art.get("url") or _safe_http_url(_findtext_any(appmsg, "url", "lowurl"))
+            art_des = art.get("digest") or des
+            parts = [f"[链接] {art_title}"]
+            if art_des and art_des != art_title:
+                parts.append(f" — {_truncate_text(' '.join(art_des.split()), 120)}")
+            if art_url:
+                parts.append(f" ({art_url})")
+            out = {
+                "text": _truncate_text("".join(parts), max_chars),
+                "kind": "link",
+                "is_compact_summary": True,
+                "articles": articles,
+            }
+            if art_title:
+                out["title"] = art_title
+            if art_url:
+                out["url"] = art_url
+            return out
 
     # 1. Quoted reply (never expose raw fromusr wxid when displayname is absent)
     if app_type == 57 or refermsg is not None:

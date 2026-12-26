@@ -201,6 +201,8 @@ def _apply_compact_formatting(
         "duration_sec",
         "app_name",
         "location",
+        "template_fields",
+        "articles",
     ):
         if opt_key in fmt:
             msg_dict[opt_key] = fmt[opt_key]
@@ -297,7 +299,9 @@ class HistoryReader:
 
     def _compute_table_map_source_state(self) -> Tuple[Tuple[Path, int, int, int, int], ...]:
         fps: List[Tuple[Path, int, int, int, int]] = []
-        for p in (self.session_db, self.contact_db):
+        targets: List[Path] = [self.session_db, self.contact_db]
+        targets.extend(self.shards.discover_shards())
+        for p in targets:
             try:
                 st = os.stat(p)
                 fps.append((p, int(st.st_dev), int(st.st_ino), int(st.st_mtime_ns), int(st.st_size)))
@@ -361,6 +365,20 @@ class HistoryReader:
                                 active_order.append(tname)
                 except Exception as e:
                     logger.debug("Error building session table map: %s", e)
+
+            # Backfill any service account / biz_message tables known via Name2Id
+            for shard_map in self.sender.snapshot_name2id().values():
+                for uname in shard_map.values():
+                    if not uname:
+                        continue
+                    tname = md5_table(uname)
+                    if tname not in table_map:
+                        table_map[tname] = {
+                            "session": uname,
+                            "chat_name": self.sender.resolve_display_name(uname),
+                            "is_group": uname.endswith("@chatroom"),
+                            "last_timestamp": 0,
+                        }
 
             self._table_to_session = table_map
             self._active_table_order = active_order

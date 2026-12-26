@@ -44,16 +44,29 @@ class SenderResolver:
         self._loaded = False
         self._source_state: Tuple[Tuple[Path, int, int, int, int], ...] = ()
 
+    def _discover_message_shards(self) -> List[Tuple[str, Path]]:
+        if not self.msg_dir.exists():
+            return []
+        shards: List[Tuple[int, int, str, Path]] = []
+        for p in self.msg_dir.iterdir():
+            if p.is_symlink():
+                continue
+            m = re.fullmatch(r"message_([0-9]+)\.db", p.name)
+            if m:
+                idx = int(m.group(1))
+                key = "main" if idx == 0 else f"shard_{idx}"
+                shards.append((0, idx, key, p))
+                continue
+            bm = re.fullmatch(r"biz_message_([0-9]+)\.db", p.name)
+            if bm:
+                idx = int(bm.group(1))
+                shards.append((1, idx, f"biz_{idx}", p))
+        shards.sort(key=lambda x: (x[0], x[1]))
+        return [(key, p) for _, _, key, p in shards]
+
     def _compute_source_state(self) -> Tuple[Tuple[Path, int, int, int, int], ...]:
         targets: List[Path] = [self.contact_db]
-        if self.msg_dir.exists():
-            shards = []
-            for p in self.msg_dir.glob("message_*.db"):
-                m = re.fullmatch(r"message_([0-9]+)\.db", p.name)
-                if m and not p.is_symlink():
-                    shards.append((int(m.group(1)), p))
-            shards.sort(key=lambda x: x[0])
-            targets.extend(p for _, p in shards)
+        targets.extend(p for _, p in self._discover_message_shards())
         fps: List[Tuple[Path, int, int, int, int]] = []
         for p in targets:
             try:
@@ -129,19 +142,11 @@ class SenderResolver:
 
     def _read_all_name2id(self) -> Dict[str, Dict[int, str]]:
         name2id: Dict[str, Dict[int, str]] = {}
-        if not self.msg_dir.exists():
+        shards = self._discover_message_shards()
+        if not shards:
             return name2id
 
-        # Find and sort message_*.db
-        shards = []
-        for p in self.msg_dir.glob("message_*.db"):
-            m = re.fullmatch(r"message_([0-9]+)\.db", p.name)
-            if m and not p.is_symlink():
-                shards.append((int(m.group(1)), p))
-        shards.sort(key=lambda x: x[0])
-
-        for shard_idx, shard_file in shards:
-            schema_key = "main" if shard_idx == 0 else f"shard_{shard_idx}"
+        for schema_key, shard_file in shards:
             shard_mapping: Dict[int, str] = {}
             try:
                 with contextlib.closing(
@@ -160,7 +165,7 @@ class SenderResolver:
             except Exception as e:
                 logger.debug("Error reading Name2Id from %s: %s", shard_file, e)
 
-            # Map under both schema name ('main', 'shard_1') and filename ('message_0.db')
+            # Map under both schema label ('main', 'shard_1', 'biz_0') and filename ('message_0.db', 'biz_message_0.db')
             name2id[schema_key] = shard_mapping
             name2id[shard_file.name] = shard_mapping
         return name2id
@@ -177,7 +182,12 @@ class SenderResolver:
                 return mapping[real_sender_id]
 
             # Check if shard_tag is a filename or schema
-            for key in (shard_tag, shard_tag.replace("shard_", "message_") + ".db"):
+            candidates = [shard_tag]
+            if shard_tag.startswith("shard_"):
+                candidates.append(shard_tag.replace("shard_", "message_", 1) + ".db")
+            elif shard_tag.startswith("biz_"):
+                candidates.append(shard_tag.replace("biz_", "biz_message_", 1) + ".db")
+            for key in candidates:
                 if key in self._name2id_cache and real_sender_id in self._name2id_cache[key]:
                     return self._name2id_cache[key][real_sender_id]
 

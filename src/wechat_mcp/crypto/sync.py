@@ -74,7 +74,7 @@ from wechat_mcp.private_files import (
 logger = logging.getLogger("wechat_mcp.crypto.sync")
 
 _HEX_KEY_RE = re.compile(r"[0-9a-fA-F]{64}")
-_CORE_MESSAGE_DB_RE = re.compile(r"^message_[0-9]+\.db$")
+_CORE_MESSAGE_DB_RE = re.compile(r"^(?:message|biz_message)_[0-9]+\.db$")
 _WAL_MAGIC_LE = 0x377F0682
 _WAL_MAGIC_BE = 0x377F0683
 _WAL_VERSION = 3007000
@@ -271,7 +271,7 @@ def _classify_database(rel_path: str, filename: str) -> DatabaseCategory:
     if rel_path.startswith("message/"):
         if _CORE_MESSAGE_DB_RE.fullmatch(filename):
             return DatabaseCategory.CORE_MESSAGE
-        if "media_" in filename or "biz_message_" in filename:
+        if "media_" in filename:
             return DatabaseCategory.MEDIA
     return DatabaseCategory.AUXILIARY
 

@@ -32,6 +32,7 @@ logger = logging.getLogger("wechat_mcp.db.shards")
 
 _EAGER_VIEW_THRESHOLD = 32
 _SHARD_NUM_RE = re.compile(r"message_([0-9]+)\.db")
+_BIZ_SHARD_NUM_RE = re.compile(r"biz_message_([0-9]+)\.db")
 
 
 def md5_table(username: str) -> str:
@@ -44,6 +45,9 @@ def _shard_label(shard_path: Path, fallback_idx: int) -> str:
     if m:
         num = int(m.group(1))
         return "main" if num == 0 else f"shard_{num}"
+    bm = _BIZ_SHARD_NUM_RE.fullmatch(shard_path.name)
+    if bm:
+        return f"biz_{int(bm.group(1))}"
     return f"shard_{fallback_idx}"
 
 
@@ -78,18 +82,24 @@ class ShardManager:
         return self._lock
 
     def discover_shards(self) -> List[Path]:
-        """Discover sorted message_0.db ... message_N.db files."""
+        """Discover sorted message_0..N.db and biz_message_0..N.db files."""
         if not self.message_dir.exists():
             return []
 
-        candidates = []
-        for p in self.message_dir.glob("message_*.db"):
-            m = re.fullmatch(r"message_([0-9]+)\.db", p.name)
-            if m and not p.is_symlink():
-                candidates.append((int(m.group(1)), p))
+        candidates: List[Tuple[int, int, Path]] = []
+        for p in self.message_dir.iterdir():
+            if p.is_symlink():
+                continue
+            m = _SHARD_NUM_RE.fullmatch(p.name)
+            if m:
+                candidates.append((0, int(m.group(1)), p))
+                continue
+            bm = _BIZ_SHARD_NUM_RE.fullmatch(p.name)
+            if bm:
+                candidates.append((1, int(bm.group(1)), p))
 
-        candidates.sort(key=lambda x: x[0])
-        return [p for _, p in candidates]
+        candidates.sort(key=lambda x: (x[0], x[1]))
+        return [p for _, _, p in candidates]
 
     def _open_ro_shard(self, shard_path: Path) -> Optional[sqlite3.Connection]:
         """Open a standalone read-only connection to a single shard, skipping corrupted DBs."""

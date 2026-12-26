@@ -153,6 +153,77 @@ def _text(element: Optional[ET.Element], tag: str) -> str:
     return child.text if child is not None and child.text is not None else ""
 
 
+_INTERACTION_TYPE_NAMES = {
+    1: "like",
+    2: "comment",
+    4: "comment",
+}
+
+
+def _clean_content_url(raw_url: str) -> str:
+    from .favorites import _strip_sensitive_url
+
+    cleaned = (raw_url or "").strip()
+    if not cleaned:
+        return ""
+    low = cleaned.lower()
+    if not (low.startswith("http://") or low.startswith("https://")):
+        return ""
+    return _strip_sensitive_url(cleaned)
+
+
+def _extract_comment_proto_text(buf: Any) -> str:
+    """Fallback extraction of comment text from SnsMessage_tmp3.serialized_comment_buf (field 8)."""
+    if not isinstance(buf, (bytes, bytearray, memoryview)):
+        return ""
+    data = bytes(buf)
+    pos = 0
+    end = len(data)
+    while pos < end:
+        shift = 0
+        tag = 0
+        while pos < end and shift < 70:
+            b = data[pos]
+            pos += 1
+            tag |= (b & 0x7F) << shift
+            if not (b & 0x80):
+                break
+            shift += 7
+        else:
+            return ""
+        fno = tag >> 3
+        wt = tag & 7
+        if wt == 0:
+            while pos < end:
+                b = data[pos]
+                pos += 1
+                if not (b & 0x80):
+                    break
+        elif wt == 1:
+            pos += 8
+        elif wt == 2:
+            shift = 0
+            ln = 0
+            while pos < end and shift < 70:
+                b = data[pos]
+                pos += 1
+                ln |= (b & 0x7F) << shift
+                if not (b & 0x80):
+                    break
+                shift += 7
+            if ln < 0 or pos + ln > end:
+                return ""
+            chunk = data[pos : pos + ln]
+            pos += ln
+            if fno == 8 and ln > 0:
+                return chunk.decode("utf-8", errors="replace").strip()
+        elif wt == 5:
+            pos += 4
+        else:
+            return ""
+    return ""
+
+
 class MomentsReader:
     """Query the decrypted SnsTimeLine table."""
 
@@ -214,12 +285,55 @@ class MomentsReader:
                     "md5": url_el.get("md5") if url_el is not None else None,
                 }
             )
-        location = None
+        location: Optional[Dict[str, Any]] = None
         loc = obj.find("location")
         if loc is not None:
             lat, lon = loc.get("latitude"), loc.get("longitude")
-            if lat not in (None, "0") or lon not in (None, "0"):
-                location = {"latitude": lat, "longitude": lon}
+            poi_name = (loc.get("poiName") or "").strip()
+            city = (loc.get("city") or "").strip()
+            country = (loc.get("country") or "").strip()
+            poi_address = (loc.get("poiAddress") or loc.get("poiAddressName") or "").strip()
+            has_coords = lat not in (None, "", "0", "0.0") or lon not in (None, "", "0", "0.0")
+            if has_coords or poi_name or city or poi_address:
+                location = {}
+                if has_coords:
+                    location["latitude"] = lat
+                    location["longitude"] = lon
+                if poi_name:
+                    location["poi_name"] = poi_name
+                if city:
+                    location["city"] = city
+                if country:
+                    location["country"] = country
+                if poi_address:
+                    location["poi_address"] = poi_address
+
+        content_obj = obj.find("ContentObject")
+        content_title = _text(content_obj, "title").strip() if content_obj is not None else ""
+        content_url = _clean_content_url(_text(content_obj, "contentUrl")) if content_obj is not None else ""
+        content_desc = _text(content_obj, "description").strip() if content_obj is not None else ""
+        finder_feed: Optional[Dict[str, Any]] = None
+        if content_obj is not None:
+            ff = content_obj.find("finderFeed")
+            if ff is not None:
+                ff_nick = _text(ff, "nickname").strip()
+                ff_desc = _text(ff, "desc").strip()
+                ff_user = _text(ff, "username").strip()
+                ff_oid = _text(ff, "objectId").strip()
+                ff_type = _text(ff, "feedType").strip()
+                if ff_nick or ff_desc or ff_user or ff_oid:
+                    finder_feed = {}
+                    if ff_nick:
+                        finder_feed["nickname"] = ff_nick
+                    if ff_desc:
+                        finder_feed["desc"] = ff_desc
+                    if ff_user:
+                        finder_feed["username"] = ff_user
+                    if ff_oid:
+                        finder_feed["object_id"] = ff_oid
+                    if ff_type:
+                        finder_feed["feed_type"] = ff_type
+
         enc_el = obj.find(".//enc")
         enc_key = enc_el.get("key") if enc_el is not None else None
         time_str = ""
@@ -228,7 +342,7 @@ class MomentsReader:
                 time_str = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(create_time))
             except (OverflowError, OSError, ValueError):
                 time_str = ""
-        return {
+        parsed: Dict[str, Any] = {
             "tid": tid,
             "id": _text(obj, "id"),
             "user_name": _text(obj, "username") or user_str or "",
@@ -240,6 +354,15 @@ class MomentsReader:
             "location": location,
             "enc_key": enc_key,
         }
+        if content_title:
+            parsed["title"] = content_title
+        if content_url:
+            parsed["content_url"] = content_url
+        if content_desc:
+            parsed["description"] = content_desc
+        if finder_feed:
+            parsed["finder_feed"] = finder_feed
+        return parsed
 
     def _all(self) -> List[Dict[str, Any]]:
         connection = self._connect()
@@ -311,8 +434,21 @@ class MomentsReader:
             for post in self._all():
                 if user and user not in (post["user_name"], post["nickname"]):
                     continue
+                ff = post.get("finder_feed") or {}
+                loc = post.get("location") or {}
                 haystack = " ".join(
-                    [post.get("text", ""), post.get("nickname", ""), post.get("user_name", "")]
+                    [
+                        post.get("text", ""),
+                        post.get("nickname", ""),
+                        post.get("user_name", ""),
+                        post.get("title", ""),
+                        post.get("description", ""),
+                        post.get("content_url", ""),
+                        ff.get("nickname", ""),
+                        ff.get("desc", ""),
+                        loc.get("poi_name", ""),
+                        loc.get("city", ""),
+                    ]
                 ).lower()
                 if needle in haystack:
                     matches.append(self._public_post(post))
@@ -325,6 +461,131 @@ class MomentsReader:
             "offset": offset,
             "limit": limit,
             "has_more": offset + limit < len(matches),
+        }
+
+    def interactions(
+        self,
+        limit: int = 50,
+        offset: int = 0,
+        feed_id: Optional[int] = None,
+        interaction_type: str = "all",
+        user: Optional[str] = None,
+        since: int = 0,
+        until: Optional[int] = None,
+        include_deleted: bool = False,
+    ) -> Dict[str, Any]:
+        """Read Moments likes and comments from SnsMessage_tmp3 (read-only)."""
+        eff_limit = max(1, min(int(limit), 200))
+        eff_offset = max(0, int(offset))
+        itype = (interaction_type or "all").strip().lower()
+        if itype not in ("all", "like", "comment"):
+            raise ValueError(f"Unsupported interaction_type: {interaction_type!r}; expected 'all', 'like', or 'comment'")
+
+        empty = {
+            "schema": "wechat.core.v1",
+            "interactions": [],
+            "total": 0,
+            "offset": eff_offset,
+            "limit": eff_limit,
+            "has_more": False,
+            "freshness": int(time.time()),
+        }
+        connection = self._connect()
+        if connection is None:
+            return empty
+        try:
+            connection.text_factory = bytes
+            tables = {
+                _coerce_text(r[0])
+                for r in connection.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            }
+            if "SnsMessage_tmp3" not in tables:
+                return empty
+
+            clauses: List[str] = []
+            params: List[Any] = []
+            if not include_deleted:
+                clauses.append("COALESCE(del_status, 0) = 0")
+            if feed_id is not None:
+                clauses.append("feed_id = ?")
+                params.append(int(feed_id))
+            if itype == "like":
+                clauses.append("type = 1")
+            elif itype == "comment":
+                clauses.append("type IN (2, 4)")
+            if since:
+                clauses.append("create_time >= ?")
+                params.append(int(since))
+            if until is not None:
+                clauses.append("create_time <= ?")
+                params.append(int(until))
+
+            where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+            rows = connection.execute(
+                f"""
+                SELECT local_id, create_time, type, feed_id, is_unread,
+                       from_username, from_nickname, to_username, to_nickname,
+                       content, serialized_comment_buf, del_status, is_relative_me
+                FROM SnsMessage_tmp3
+                {where_sql}
+                ORDER BY create_time DESC, local_id DESC
+                """,
+                params,
+            ).fetchall()
+        except sqlite3.Error:
+            return empty
+        finally:
+            connection.close()
+
+        items: List[Dict[str, Any]] = []
+        user_filter = (user or "").strip()
+        for r in rows:
+            from_u = _coerce_text(r[5]).strip()
+            from_n = _coerce_text(r[6]).strip()
+            to_u = _coerce_text(r[7]).strip()
+            to_n = _coerce_text(r[8]).strip()
+            if user_filter and user_filter not in (from_u, from_n, to_u, to_n):
+                continue
+            raw_type = int(r[2] or 0)
+            kind = _INTERACTION_TYPE_NAMES.get(raw_type, f"type_{raw_type}")
+            text_val = _coerce_text(r[9]).strip()
+            if not text_val and kind == "comment":
+                text_val = _extract_comment_proto_text(r[10])
+            ts = int(r[1] or 0)
+            t_str = ""
+            if ts:
+                try:
+                    t_str = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts))
+                except (OverflowError, OSError, ValueError):
+                    t_str = ""
+            items.append(
+                {
+                    "local_id": int(r[0] or 0),
+                    "feed_id": int(r[3] or 0),
+                    "type": kind,
+                    "raw_type": raw_type,
+                    "create_time": ts,
+                    "time": t_str,
+                    "from_username": from_u,
+                    "from_nickname": from_n,
+                    "to_username": to_u,
+                    "to_nickname": to_n,
+                    "content": text_val,
+                    "is_unread": bool(r[4]),
+                    "del_status": int(r[11] or 0),
+                    "is_relative_me": bool(r[12]),
+                }
+            )
+
+        page = items[eff_offset : eff_offset + eff_limit]
+        return {
+            "schema": "wechat.core.v1",
+            "interactions": page,
+            "total": len(items),
+            "offset": eff_offset,
+            "limit": eff_limit,
+            "has_more": eff_offset + eff_limit < len(items),
+            "freshness": int(time.time()),
         }
 
     # ------------------------------------------------------------------

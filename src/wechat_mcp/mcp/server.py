@@ -113,6 +113,7 @@ TOOL_REQUIRED: Dict[str, List[str]] = {
     "wechat_core_imported_search": ["query"],
     "wechat_core_moments": [],
     "wechat_core_moments_search": ["query"],
+    "wechat_core_moments_interactions": [],
     "wechat_core_moments_image_export": ["tid"],
     "wechat_core_moments_cache_export": [],
     "wechat_core_refresh": [],
@@ -2573,6 +2574,88 @@ def create_mcp_server(
                 "offset": eff_offset,
                 "limit": eff_limit,
                 "has_more": has_more,
+            }
+        return safe(_impl)
+
+    @server.tool()
+    def wechat_core_moments_interactions(
+        limit: int = 50,
+        offset: int = 0,
+        feed_id: Optional[int] = None,
+        interaction_type: str = "all",
+        user: Optional[str] = None,
+        since: int = 0,
+        until: Optional[int] = None,
+        refresh: bool = False,
+    ) -> dict:
+        """Read Moments (朋友圈) likes and comments from SnsMessage_tmp3 (read-only)."""
+        def _impl() -> dict:
+            if refresh:
+                reader.refresh()
+            policy = _get_privacy_policy()
+            if policy.is_empty:
+                return moments_reader.interactions(
+                    limit=limit,
+                    offset=offset,
+                    feed_id=feed_id,
+                    interaction_type=interaction_type,
+                    user=user,
+                    since=since,
+                    until=until,
+                )
+            eff_limit = max(1, min(int(limit), 200))
+            eff_offset = max(0, int(offset))
+            meta_index = _build_session_meta_index(policy)
+            if user and is_target_excluded(policy, user, meta_index, is_group=False):
+                return {
+                    "schema": "wechat.core.v1",
+                    "interactions": [],
+                    "total": 0,
+                    "offset": eff_offset,
+                    "limit": eff_limit,
+                    "has_more": False,
+                    "excluded": True,
+                    "freshness": int(time.time()),
+                }
+
+            def _fetch_interactions(lim: int, off: int) -> List[Dict[str, Any]]:
+                res = moments_reader.interactions(
+                    limit=lim,
+                    offset=off,
+                    feed_id=feed_id,
+                    interaction_type=interaction_type,
+                    user=user,
+                    since=since,
+                    until=until,
+                )
+                return list(res.get("interactions", [])) if isinstance(res, Mapping) else []
+
+            def _allow_interaction(item: Mapping[str, Any]) -> bool:
+                for ukey, nkey in (("from_username", "from_nickname"), ("to_username", "to_nickname")):
+                    uname = str(item.get(ukey) or "").strip()
+                    nname = str(item.get(nkey) or "").strip()
+                    if (uname or nname) and is_session_excluded(
+                        policy, uname, meta_index, extra_display=nname, is_group=False
+                    ):
+                        return False
+                return True
+
+            paged = filter_paged_items(
+                _fetch_interactions,
+                _allow_interaction,
+                limit=eff_limit,
+                offset=eff_offset,
+                max_batch=200,
+            )
+            items_page, has_more = paged.items, paged.has_more
+            return {
+                "schema": "wechat.core.v1",
+                "interactions": items_page,
+                "total": len(items_page),
+                "offset": eff_offset,
+                "limit": eff_limit,
+                "has_more": has_more,
+                "freshness": int(time.time()),
             }
         return safe(_impl)
 

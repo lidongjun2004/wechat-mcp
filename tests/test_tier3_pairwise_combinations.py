@@ -231,7 +231,7 @@ def test_t3_11_f9_f4_cli_mcp_subcommand_starts_stdio_server(synthetic_wechat_env
     """T3-11: F9 (CLI) + F4 (FastMCP): CLI mcp command initializes FastMCP server with 48 tools."""
     server = MCPServerTestAdapter(synthetic_wechat_environment)
     tools = server.list_tools()
-    assert len(tools) == 48
+    assert len(tools) == 49
 
 
 def test_t3_12_f9_f5_cli_api_subcommand_starts_rest_service(mock_api_client: TestClient):
@@ -290,4 +290,4 @@ def test_t3_16_f12_f4_mcp_config_migration_updates_client_registration(
 
     loaded = json.loads(config_file.read_text(encoding="utf-8"))
     assert loaded["mcpServers"]["wechat"]["command"] == "wechat-mcp"
-    assert len(mock_mcp_server.list_tools()) == 48
+    assert len(mock_mcp_server.list_tools()) == 49

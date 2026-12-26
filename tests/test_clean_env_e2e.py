@@ -203,7 +203,7 @@ def test_blank_home_cli_and_live_mcp_demo_stdio_roundtrip(tmp_path: Path):
         _send({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
         tools_resp = _read_json_line(out_q)
         tool_names = [t["name"] for t in tools_resp["result"]["tools"]]
-        assert len(tool_names) == 38
+        assert len(tool_names) == 39
         assert "wechat_core_health" in tool_names
         assert "wechat_core_resolve_session" in tool_names
         assert "wechat_core_context" in tool_names

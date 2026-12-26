@@ -443,8 +443,8 @@ def test_privacy_enforced_across_cli_rest_and_mcp_semantic_search(
         # 3. MCP `wechat_core_search_all(semantic=True)` enforces PrivacyPolicy & preserves tool count
         mcp_default = create_mcp_server(reader=reader)
         mcp_core = create_mcp_server(reader=reader, core_only=True)
-        assert len(mcp_default.TOOL_REQUIRED) == 48
-        assert len(mcp_core.TOOL_REQUIRED) == 38
+        assert len(mcp_default.TOOL_REQUIRED) == 49
+        assert len(mcp_core.TOOL_REQUIRED) == 39
 
         mcp_res = mcp_core.call_tool_sync(
             "wechat_core_search_all",

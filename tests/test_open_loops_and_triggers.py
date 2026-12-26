@@ -192,8 +192,8 @@ def test_open_loops_detection_closure_and_privacy(
         )
         srv_default = create_mcp_server(config=cfg, reader=reader)
         srv_core = create_mcp_server(config=cfg, reader=reader, core_only=True)
-        assert len(srv_default.TOOL_REQUIRED) == 48
-        assert len(srv_core.TOOL_REQUIRED) == 38
+        assert len(srv_default.TOOL_REQUIRED) == 49
+        assert len(srv_core.TOOL_REQUIRED) == 39
 
         async def _check_mcp() -> None:
             resources = await srv_core.list_resources()

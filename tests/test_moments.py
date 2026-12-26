@@ -187,3 +187,96 @@ def test_moments_fetch_rejects_non_http_and_redacts_error_tokens(tmp_path, monke
     assert failed["status"] == "fetch_failed"
     assert "secret123" not in failed["error"]
     assert "token=[REDACTED]" in failed["error"]
+
+def test_moments_rich_metadata_and_search(tmp_path):
+    rich_row = (
+        "<SnsDataItem><TimelineObject>"
+        "<id>99</id><username>wxid_bob</username><createTime>1733300000</createTime>"
+        "<contentDesc>周末打卡</contentDesc>"
+        '<location latitude="39.98" longitude="116.35" poiName="海淀图书城" city="北京市" country="中国" poiAddress="中关村大街"/>'
+        "<ContentObject>"
+        "<type>3</type>"
+        "<title>深度好文推荐</title>"
+        "<description>这是一篇技术回顾</description>"
+        "<contentUrl>https://example.org/post?id=42&amp;token=HIDE_ME</contentUrl>"
+        "<finderFeed>"
+        "<nickname>科技频道</nickname><desc>机器人演示视频</desc><username>v2_demo@finder</username><objectId>obj_123</objectId><feedType>4</feedType>"
+        "</finderFeed>"
+        "</ContentObject>"
+        "</TimelineObject><LocalExtraInfo><tid>99</tid><nickname>Bob</nickname></LocalExtraInfo></SnsDataItem>"
+    )
+    sns_dir = tmp_path / "sns"
+    sns_dir.mkdir(parents=True)
+    conn = sqlite3.connect(sns_dir / "sns.db")
+    conn.execute("CREATE TABLE SnsTimeLine(tid INTEGER PRIMARY KEY DESC, user_name TEXT, content TEXT, pack_info_buf TEXT)")
+    conn.execute("INSERT INTO SnsTimeLine VALUES (99, 'wxid_bob', ?, '')", (rich_row,))
+    conn.commit()
+    conn.close()
+
+    reader = MomentsReader(tmp_path)
+    posts = reader.posts(limit=10)["posts"]
+    assert len(posts) == 1
+    p = posts[0]
+    assert p["title"] == "深度好文推荐"
+    assert p["description"] == "这是一篇技术回顾"
+    assert p["content_url"] == "https://example.org/post?id=42"
+    assert "HIDE_ME" not in p["content_url"]
+    assert p["finder_feed"]["nickname"] == "科技频道"
+    assert p["finder_feed"]["desc"] == "机器人演示视频"
+    assert p["location"]["poi_name"] == "海淀图书城"
+    assert p["location"]["city"] == "北京市"
+
+    # Search covers title, POI, and finderFeed
+    assert reader.search("海淀图书城")["matches"] == 1
+    assert reader.search("机器人演示")["matches"] == 1
+    assert reader.search("深度好文")["matches"] == 1
+
+
+def test_moments_interactions_from_sns_message_tmp3(tmp_path):
+    sns_dir = tmp_path / "sns"
+    sns_dir.mkdir(parents=True)
+    conn = sqlite3.connect(sns_dir / "sns.db")
+    conn.execute("CREATE TABLE SnsTimeLine(tid INTEGER PRIMARY KEY DESC, user_name TEXT, content TEXT, pack_info_buf TEXT)")
+    conn.execute(
+        """
+        CREATE TABLE SnsMessage_tmp3(
+            local_id INTEGER PRIMARY KEY, create_time INTEGER, type INTEGER, feed_id INTEGER,
+            is_unread INTEGER, from_username TEXT, from_nickname TEXT,
+            to_username TEXT, to_nickname TEXT, content TEXT,
+            serialized_comment_buf BLOB, serialized_ref_buf BLOB,
+            comment_id INTEGER, client_id TEXT, comment64_id INTEGER,
+            comment_flag INTEGER, del_status INTEGER, is_relative_me INTEGER
+        )
+        """
+    )
+    # Protobuf field 8 fallback comment text: tag=(8<<3)|2=0x42
+    fallback_text = "赞一个".encode("utf-8")
+    proto_buf = bytes([0x42, len(fallback_text)]) + fallback_text
+    conn.execute(
+        "INSERT INTO SnsMessage_tmp3 VALUES (1, 1733300100, 1, 99, 0, 'wxid_alice', 'Alice', 'wxid_bob', 'Bob', '', X'', X'', 1, 'c1', 0, 0, 0, 1)"
+    )
+    conn.execute(
+        "INSERT INTO SnsMessage_tmp3 VALUES (2, 1733300200, 2, 99, 0, 'wxid_charlie', 'Charlie', 'wxid_bob', 'Bob', '拍得真好', X'', X'', 2, 'c2', 0, 0, 0, 1)"
+    )
+    conn.execute(
+        "INSERT INTO SnsMessage_tmp3 VALUES (3, 1733300300, 2, 99, 0, 'wxid_alice', 'Alice', 'wxid_bob', 'Bob', '', ?, X'', 3, 'c3', 0, 0, 0, 1)",
+        (proto_buf,),
+    )
+    conn.execute(
+        "INSERT INTO SnsMessage_tmp3 VALUES (4, 1733300400, 2, 99, 0, 'wxid_alice', 'Alice', 'wxid_bob', 'Bob', 'deleted', X'', X'', 4, 'c4', 0, 0, 1, 1)"
+    )
+    conn.commit()
+    conn.close()
+
+    reader = MomentsReader(tmp_path)
+    all_res = reader.interactions(feed_id=99)
+    assert all_res["total"] == 3
+    assert all_res["interactions"][0]["content"] == "赞一个"
+    assert all_res["interactions"][1]["content"] == "拍得真好"
+    assert all_res["interactions"][2]["type"] == "like"
+
+    likes_only = reader.interactions(feed_id=99, interaction_type="like")
+    assert likes_only["total"] == 1
+    comments_only = reader.interactions(feed_id=99, interaction_type="comment")
+    assert comments_only["total"] == 2
+

@@ -209,7 +209,7 @@ def test_scenario_04_mcp_client_session_emulation(synthetic_wechat_environment: 
 
     # 1. List tools
     tools = mcp_client.list_tools()
-    assert len(tools) == 48
+    assert len(tools) == 49
 
     # 2. Health check
     health = mcp_client.call_tool("wechat_core_health")

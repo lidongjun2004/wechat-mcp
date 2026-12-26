@@ -688,12 +688,12 @@ def test_mcp_timeline_and_privacy_policy_enforcement(
     )
 
     server = create_mcp_server(config=cfg, reader=reader, recall_archive=recall_archive)
-    assert len(TOOL_REQUIRED) == 48
+    assert len(TOOL_REQUIRED) == 49
     assert TOOL_REQUIRED["wechat_core_timeline"] == []
     tools = asyncio.run(server.list_tools())
-    assert len(tools) == 48
+    assert len(tools) == 49
     core_server = create_mcp_server(config=cfg, reader=reader, core_only=True)
-    assert len(asyncio.run(core_server.list_tools())) == 38
+    assert len(asyncio.run(core_server.list_tools())) == 39
 
     # 1. Health reports privacy counts ONLY — zero excluded names/values
     health = server.call_tool_sync("wechat_core_health")
